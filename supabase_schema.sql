@@ -221,3 +221,36 @@ END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
 
 CREATE TRIGGER tr_follows_count AFTER INSERT OR DELETE ON public.follows FOR EACH ROW EXECUTE FUNCTION public.update_follows_count();
+
+-- ============================================
+-- SUPABASE STORAGE CONFIGURATION
+-- ============================================
+
+-- Criar bucket 'foto' para uploads de mídia das postagens
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES ('foto', 'foto', true, 5242880, ARRAY['image/jpeg', 'image/png', 'image/gif', 'image/webp'])
+ON CONFLICT (id) DO NOTHING;
+
+-- Habilitar RLS no storage
+ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
+
+-- Política para permitir que usuários autenticados façam upload de arquivos
+CREATE POLICY "Usuários autenticados podem fazer upload de arquivos"
+ON storage.objects FOR INSERT
+WITH CHECK (
+    bucket_id = 'foto' 
+    AND auth.uid() IS NOT NULL
+);
+
+-- Política para permitir que qualquer pessoa veja os arquivos públicos
+CREATE POLICY "Arquivos públicos são visíveis por todos"
+ON storage.objects FOR SELECT
+USING (bucket_id = 'foto');
+
+-- Política para permitir que usuários deletem seus próprios arquivos
+CREATE POLICY "Usuários podem deletar seus próprios arquivos"
+ON storage.objects FOR DELETE
+USING (
+    bucket_id = 'foto' 
+    AND auth.uid()::text = (storage.foldername(name))[1]
+);
