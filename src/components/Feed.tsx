@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { useFeed } from '../hooks/useFeed';
-import { MessageCircle, Repeat2, Heart, Bookmark, Share } from 'lucide-react';
+import { MessageCircle, Repeat2, Heart, Bookmark, Share, Image as ImageIcon, X } from 'lucide-react';
 import { useAuth, supabaseClient } from '../context/AuthContext';
 import { useQueryClient } from '@tanstack/react-query';
 
@@ -10,20 +10,102 @@ export function Feed() {
   const { data, fetchNextPage, hasNextPage, isFetchingNextPage, status } = useFeed();
   const [content, setContent] = useState('');
   const [isPosting, setIsPosting] = useState(false);
+  const [mediaFile, setMediaFile] = useState<File | null>(null);
+  const [mediaPreview, setMediaPreview] = useState<string | null>(null);
+  const [isUploading, setIsUploading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleMediaSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    // Validate file type
+    const validTypes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
+    if (!validTypes.includes(file.type)) {
+      alert('Formato não suportado. Use JPG, PNG, GIF ou WEBP.');
+      return;
+    }
+
+    // Validate file size (max 5MB)
+    if (file.size > 5 * 1024 * 1024) {
+      alert('Arquivo muito grande. Máximo 5MB.');
+      return;
+    }
+
+    setMediaFile(file);
+    
+    // Create preview
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      setMediaPreview(reader.result as string);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const removeMedia = () => {
+    setMediaFile(null);
+    setMediaPreview(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
+  const uploadMedia = async (): Promise<string | null> => {
+    if (!mediaFile) return null;
+
+    setIsUploading(true);
+    try {
+      const fileExt = mediaFile.name.split('.').pop();
+      const fileName = `${user?.id}-${Date.now()}.${fileExt}`;
+
+      const { data: uploadData, error: uploadError } = await supabaseClient.storage
+        .from('foto')
+        .upload(fileName, mediaFile, {
+          cacheControl: '3600',
+          upsert: false,
+        });
+
+      if (uploadError) throw uploadError;
+
+      const { data: urlData } = supabaseClient.storage
+        .from('foto')
+        .getPublicUrl(fileName);
+
+      return urlData.publicUrl;
+    } catch (error: any) {
+      console.error('Error uploading media:', error);
+      alert(error.message || 'Erro ao fazer upload da mídia.');
+      return null;
+    } finally {
+      setIsUploading(false);
+    }
+  };
 
   const handlePost = async () => {
     if (!user || !content.trim()) return;
     
     setIsPosting(true);
     try {
+      let mediaUrl: string | null = null;
+      
+      if (mediaFile) {
+        mediaUrl = await uploadMedia();
+        if (!mediaUrl) {
+          setIsPosting(false);
+          return;
+        }
+      }
+
       const { error } = await supabaseClient.from('posts').insert({
         content: content.trim(),
-        profile_id: user.id
+        profile_id: user.id,
+        media_urls: mediaUrl ? [mediaUrl] : [],
       });
       
       if (error) throw error;
       
       setContent('');
+      removeMedia();
       queryClient.invalidateQueries({ queryKey: ['global-feed'] });
     } catch (err: any) {
       console.error('Error creating real post:', err);
@@ -78,16 +160,48 @@ export function Feed() {
             onChange={(e) => setContent(e.target.value)}
             className="w-full bg-transparent text-xl text-white outline-none border-none resize-none placeholder-gray-500 h-12 focus:h-24 transition-all duration-200"
           />
+          
+          {mediaPreview && (
+            <div className="relative w-full max-w-md">
+              <img 
+                src={mediaPreview} 
+                alt="Preview" 
+                className="rounded-2xl max-h-64 w-full object-cover border border-gray-800"
+              />
+              <button
+                onClick={removeMedia}
+                className="absolute top-2 right-2 bg-black/80 hover:bg-black text-white p-1.5 rounded-full transition"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+          
           <div className="flex justify-between items-center pt-2 border-t border-gray-900">
             <div className="flex gap-2 text-[#1d9bf0]">
-               <div className="p-2 hover:bg-[#1d9bf0]/10 rounded-full cursor-pointer"><Share className="h-5 w-5" /></div>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/gif,image/webp"
+                onChange={handleMediaSelect}
+                className="hidden"
+                disabled={isUploading || isPosting}
+              />
+              <button
+                onClick={() => fileInputRef.current?.click()}
+                disabled={isUploading || isPosting}
+                className="p-2 hover:bg-[#1d9bf0]/10 rounded-full cursor-pointer transition disabled:opacity-50"
+                title="Adicionar imagem ou GIF"
+              >
+                <ImageIcon className="h-5 w-5" />
+              </button>
             </div>
             <button 
               onClick={handlePost}
-              disabled={!user || isPosting || !content.trim()}
+              disabled={!user || isPosting || isUploading || !content.trim()}
               className="bg-[#1d9bf0] text-white font-bold px-5 py-2 rounded-full text-sm hover:bg-[#1a8cd8] transition disabled:opacity-50"
             >
-              {isPosting ? 'Postando...' : 'Postar'}
+              {isUploading ? 'Enviando...' : isPosting ? 'Postando...' : 'Postar'}
             </button>
           </div>
         </div>
@@ -122,6 +236,15 @@ export function Feed() {
                 <p className="text-white text-[15px] leading-normal whitespace-pre-wrap mt-1 break-words">
                   {post.content}
                 </p>
+                {post.media_urls && post.media_urls.length > 0 && (
+                  <div className="mt-3">
+                    <img 
+                      src={post.media_urls[0]} 
+                      alt="Post media" 
+                      className="rounded-2xl max-h-96 w-full object-cover border border-gray-800"
+                    />
+                  </div>
+                )}
                 <div className="flex justify-between text-gray-500 max-w-md mt-3 pr-4">
                   <button className="flex items-center gap-2 hover:text-[#1d9bf0] transition group text-xs">
                     <div className="p-2 group-hover:bg-[#1d9bf0]/10 rounded-full"><MessageCircle className="h-4 w-4" /></div>
